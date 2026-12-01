@@ -477,11 +477,49 @@ export function registerPollerRoutes(server, ctx) {
       return;
     }
 
-    // Extract amount and details: either pre-parsed or from raw bank SMS
-    let amountPaise = body.amountPaise ? BigInt(body.amountPaise) : undefined;
+    // Extract amount and details: reject malformed device-supplied values cleanly.
+    let amountPaise;
+    if (body.amountPaise !== undefined && body.amountPaise !== null && body.amountPaise !== '') {
+      try {
+        amountPaise = BigInt(body.amountPaise);
+      } catch {
+        HttpServer.json(res, 400, { accepted: false, error: 'Invalid amountPaise in observer payload.' });
+        return;
+      }
+      if (amountPaise <= 0n) {
+        HttpServer.json(res, 400, { accepted: false, error: 'Observer amount must be greater than zero.' });
+        return;
+      }
+    }
     let bankRef = body.bankReferenceNumber || body.utr;
     let senderVpa = body.senderVpa;
     let observedAt = body.observedAt ? new Date(body.observedAt) : new Date();
+    if (!Number.isFinite(observedAt.getTime())) {
+      HttpServer.json(res, 400, { accepted: false, error: 'Invalid observedAt timestamp in observer payload.' });
+      return;
+    }
+
+    // A paired device is scoped to one merchant receiving account. Never let a
+    // device nominate another merchant's payment session by supplying its UUID.
+    // This is especially important for FamApp because sender identity is
+    // deliberately not used for attribution.
+    const requestedSessionId = body.paymentSessionId ? String(body.paymentSessionId) : '';
+    if (requestedSessionId) {
+      const boundSession = ctx.db.queryOne(
+        `SELECT id FROM payment_sessions
+         WHERE id = ? AND receiving_account_id = ?
+           AND status IN ('ACTIVE', 'PROCESSING')
+         LIMIT 1`,
+        [requestedSessionId, receivingAccountId]
+      );
+      if (!boundSession) {
+        HttpServer.json(res, 403, {
+          accepted: false,
+          error: 'Payment session does not belong to this paired observer receiving account.'
+        });
+        return;
+      }
+    }
 
     // Security Invariant (Issues #24, #61): the notification package must be declared and
     // must be on the allowlist. Validating it only when `rawNotification` was present let a
