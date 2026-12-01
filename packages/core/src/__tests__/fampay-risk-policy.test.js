@@ -23,7 +23,9 @@ test('FamApp risk matching only accepts the enabled allowlisted package and #fam
 test('FamApp observation must be within two minutes of payment confirmation', () => {
   const confirmation = new Date('2026-12-01T12:00:00.000Z');
   assert.equal(isWithinFamPayConfirmationWindow('2026-12-01T12:02:00.000Z', confirmation), true);
-  assert.equal(isWithinFamPayConfirmationWindow('2026-12-01T11:58:00.000Z', confirmation), true);
+  assert.equal(isWithinFamPayConfirmationWindow('2026-12-01T11:58:00.000Z', confirmation), false);
+  assert.equal(isWithinFamPayConfirmationWindow('2026-12-01T11:59:59.999Z', confirmation), false);
+  assert.equal(isWithinFamPayConfirmationWindow('2026-12-01T12:00:00.000Z', confirmation), true);
   assert.equal(isWithinFamPayConfirmationWindow('2026-12-01T12:02:00.001Z', confirmation), false);
   assert.equal(isWithinFamPayConfirmationWindow('invalid', confirmation), false);
 });
