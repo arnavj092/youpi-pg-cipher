@@ -137,7 +137,8 @@ export class PaymentVerificationPipeline {
       source: rawNormalizedSource,
       notificationPackage: input.notificationPackage,
       rawText,
-      amountPaise: input.amountPaise
+      amountPaise: input.amountPaise,
+      notificationId: input.notificationId
     });
     const source = isGmailSource ? 'GMAIL' : 'SMS';
     const messageId = input.messageId || (isTest
