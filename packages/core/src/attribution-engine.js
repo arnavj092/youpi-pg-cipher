@@ -466,6 +466,7 @@ export class AttributionEngine {
       if (!currentSession || currentSession.amountPaise !== normalizedObs.amountPaise
           || currentSession.status !== PaymentStatus.PROCESSING
           || !withinTwoMinutes || !uniquePendingOrder
+          || !normalizedObs.rawPayload?.notificationId
           || checks.receivingAccountVerified !== true
           || checks.notificationPackage !== FAMPAY_RISK_POLICY.notificationPackage) {
         const held = candidates.length ? candidates : (currentSession ? [currentSession] : []);
