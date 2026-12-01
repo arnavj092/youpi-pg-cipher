@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { HttpServer } from '../server.js';
 import { toPaise, toRupeesString, resolveRuntimeUrls, PaymentStatus, PaymentMethod } from '@youpi/common';
 import { isTerminalStatus, toPublicOutcome, settlementStateFor, verifyRegisteredDeviceCredentials } from '@youpi/core';
@@ -17,6 +18,53 @@ import { checkUpiServerHealth, observerHealthEnforced, upiObserversAcceptingPaym
  *   checkoutBaseUrl: string
  * }} ctx
  */
+const PAYMENT_ADJUSTMENT_LABEL = 'Payment identification adjustment';
+const PAYMENT_ADJUSTMENT_PENDING_STATES = new Set(['INITIATED', 'ACTIVE', 'QUEUED', 'PROCESSING', 'OBSERVED_SUCCESS', 'MANUAL_REVIEW']);
+
+function getSessionPricing(session) {
+  const saved = session?.metadata?.paymentPricing || {};
+  const totalPaise = BigInt(session.amountPaise);
+  let basePaise = totalPaise;
+  let adjustmentPaise = 0n;
+  try {
+    if (saved.baseAmountPaise !== undefined) basePaise = BigInt(saved.baseAmountPaise);
+    if (saved.adjustmentPaise !== undefined) adjustmentPaise = BigInt(saved.adjustmentPaise);
+    if (basePaise < 1n || adjustmentPaise < 0n || basePaise + adjustmentPaise !== totalPaise) throw new Error('Invalid persisted payment pricing');
+  } catch { basePaise = totalPaise; adjustmentPaise = 0n; }
+  return {
+    baseAmount: toRupeesString(basePaise), baseAmountPaise: basePaise.toString(),
+    adjustmentAmount: toRupeesString(adjustmentPaise), adjustmentPaise: adjustmentPaise.toString(),
+    adjustmentLabel: adjustmentPaise > 0n ? PAYMENT_ADJUSTMENT_LABEL : null,
+    totalAmount: toRupeesString(totalPaise), totalAmountPaise: totalPaise.toString()
+  };
+}
+
+function readPaymentAdjustmentConfig() {
+  if (String(process.env.PAYMENT_IDENTIFICATION_ADJUSTMENT_ENABLED || '').toLowerCase() !== 'true') return null;
+  const minPaise = Number(process.env.PAYMENT_IDENTIFICATION_ADJUSTMENT_MIN_PAISE || 10);
+  const maxPaise = Number(process.env.PAYMENT_IDENTIFICATION_ADJUSTMENT_MAX_PAISE || 99);
+  if (!Number.isInteger(minPaise) || !Number.isInteger(maxPaise) || minPaise < 10 || maxPaise > 99 || minPaise > maxPaise) {
+    throw new Error('Payment adjustment range must be whole paise values between 10 and 99, with min <= max.');
+  }
+  return { minPaise, maxPaise };
+}
+
+function chooseUniqueAdjustmentPaise({ baseAmountPaise, config, sessionRepo, merchantId, receivingAccountId }) {
+  const usedTotals = new Set();
+  if (typeof sessionRepo.findByMerchantId === 'function') {
+    for (const session of sessionRepo.findByMerchantId(merchantId, 1000)) {
+      if (session.receivingAccountId === receivingAccountId && PAYMENT_ADJUSTMENT_PENDING_STATES.has(session.status)) usedTotals.add(String(session.amountPaise));
+    }
+  }
+  const range = config.maxPaise - config.minPaise + 1;
+  const first = randomInt(config.minPaise, config.maxPaise + 1);
+  for (let offset = 0; offset < range; offset++) {
+    const candidate = config.minPaise + ((first - config.minPaise + offset) % range);
+    if (!usedTotals.has((baseAmountPaise + BigInt(candidate)).toString())) return candidate;
+  }
+  throw new Error('No unique payment amount is currently available for this receiving account.');
+}
+
 export function registerPaymentRoutes(server, ctx) {
   function resolvePublicDeploymentOrigin() {
     const configured = process.env.CHECKOUT_PUBLIC_URL || process.env.PUBLIC_APP_URL;
@@ -180,14 +228,16 @@ export function registerPaymentRoutes(server, ctx) {
         return;
       }
       const existingCurrency = (existing.currency || 'INR').toUpperCase();
-      if (existing.amountPaise !== amountPaise || existingCurrency !== requestedCurrency) {
+      const existingBaseAmountPaise = BigInt(getSessionPricing(existing).baseAmountPaise);
+      if (existingBaseAmountPaise !== amountPaise || existingCurrency !== requestedCurrency) {
         HttpServer.json(res, 409, {
           error: 'ORDER_AMOUNT_MISMATCH',
           code: 'ORDER_AMOUNT_MISMATCH',
-          message: `Order ${body.orderId} already exists with a different amount or currency.`
+          message: `Order ${body.orderId} already exists with a different base amount or currency.`
         });
         return;
       }
+      // Reuse the persisted amount and adjustment on retry; never roll a new fee.
 
       // If SUCCESS: order is already paid, return existing completed session
       if (existing.status === PaymentStatus.SUCCESS
@@ -199,6 +249,7 @@ export function registerPaymentRoutes(server, ctx) {
           orderId: existing.orderId,
           amount: toRupeesString(existing.amountPaise),
           amountPaise: existing.amountPaise.toString(),
+          ...getSessionPricing(existing),
           currency: existing.currency,
           status: existing.status,
           checkoutUrl: `${resolveCheckoutBaseUrl(merchant)}/checkout/${existing.id}`
@@ -252,6 +303,7 @@ export function registerPaymentRoutes(server, ctx) {
           orderId: existing.orderId,
           amount: toRupeesString(existing.amountPaise),
           amountPaise: existing.amountPaise.toString(),
+          ...getSessionPricing(existing),
           currency: existing.currency,
           status: existing.status,
           activeSessionDetected: true,
@@ -300,6 +352,35 @@ export function registerPaymentRoutes(server, ctx) {
         isMerchantEnabled: receivingAccount.isMerchantEnabled
       };
     }
+
+    // Apply the configured payment-identification adjustment on the server, before session creation.
+    // Only UPI methods are eligible; QR amount and payment matching use the final total.
+    let adjustmentPaise = 0;
+    let adjustmentLabel = null;
+    if ([PaymentMethod.UPI, PaymentMethod.MANUAL_UPI].includes(requestedMethod)) {
+      try {
+        const adjustmentConfig = readPaymentAdjustmentConfig();
+        if (adjustmentConfig) {
+          adjustmentPaise = chooseUniqueAdjustmentPaise({
+            baseAmountPaise: amountPaise, config: adjustmentConfig, sessionRepo: ctx.sessionRepo,
+            merchantId: merchant.id, receivingAccountId
+          });
+          adjustmentLabel = PAYMENT_ADJUSTMENT_LABEL;
+        }
+      } catch (err) {
+        HttpServer.json(res, 503, { error: err.message || 'Payment adjustment could not be calculated safely.', code: 'PAYMENT_ADJUSTMENT_UNAVAILABLE' });
+        return;
+      }
+    }
+    const baseAmountPaise = amountPaise;
+    amountPaise = baseAmountPaise + BigInt(adjustmentPaise);
+    if (amountPaise > BigInt(Number.MAX_SAFE_INTEGER)) {
+      HttpServer.json(res, 400, { error: 'Total payment amount is too large.' });
+      return;
+    }
+    const paymentPricing = {
+      baseAmountPaise: Number(baseAmountPaise), adjustmentPaise, adjustmentLabel, totalAmountPaise: Number(amountPaise)
+    };
 
     // Resolve customer if provided (optional pre-existing customer)
     let customerId = body.customerId || null;
@@ -354,6 +435,7 @@ export function registerPaymentRoutes(server, ctx) {
 
     const sessionMetadata = {
       ...(body.metadata || {}),
+      paymentPricing,
       ...(receivingAccountSnapshot ? { receivingAccountSnapshot } : {})
     };
 
@@ -400,6 +482,7 @@ export function registerPaymentRoutes(server, ctx) {
       orderId: session.orderId,
       amount: toRupeesString(amountPaise),
       amountPaise: amountPaise.toString(),
+      ...getSessionPricing(session),
       currency: session.currency,
       status: queueResult.status,
       queuePosition: queueResult.queuePosition,
@@ -426,6 +509,7 @@ export function registerPaymentRoutes(server, ctx) {
       orderId: session.orderId,
       amount: toRupeesString(session.amountPaise),
       amountPaise: session.amountPaise.toString(),
+      ...getSessionPricing(session),
       currency: session.currency,
       status: publicStatus,
       settlementState: settlementStateFor(publicStatus),
