@@ -16,6 +16,10 @@ export function calculateObservationFingerprint(input) {
   let entropy;
   if (input.bankReferenceNumber && input.bankReferenceNumber.trim().length > 0) {
     entropy = `REF:${input.bankReferenceNumber.trim().toUpperCase()}`;
+  } else if (input.notificationId && String(input.notificationId).trim()) {
+    // A signed Android listener forwards the OS notification key + post time.
+    // Re-delivery of the same notification therefore has a stable dedupe key.
+    entropy = `NOTIFICATION:${String(input.notificationId).trim()}`;
   } else {
     // 60-second temporal cluster bucket partitioned by channel source
     const bucket = Math.floor(input.observedAt.getTime() / 60000);
