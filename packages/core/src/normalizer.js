@@ -155,6 +155,7 @@ export class ObservationNormalizer {
       amountPaise: finalAmountPaise,
       source: input.source,
       bankReferenceNumber: bankRef,
+      notificationId: input.notificationId || payload.notificationId,
       observedAt: observedAtDate
     });
 
