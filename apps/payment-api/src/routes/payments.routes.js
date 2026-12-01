@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { HttpServer } from '../server.js';
 import { toPaise, toRupeesString, resolveRuntimeUrls, PaymentStatus, PaymentMethod } from '@youpi/common';
 import { isTerminalStatus, toPublicOutcome, settlementStateFor, verifyRegisteredDeviceCredentials } from '@youpi/core';
@@ -37,6 +38,26 @@ export function registerPaymentRoutes(server, ctx) {
       } catch {}
     }
     return ctx.checkoutBaseUrl || resolvePublicDeploymentOrigin() || 'http://localhost:7000';
+  }
+
+  function pricingFieldsForSession(session) {
+    const pricing = session?.metadata?.pricingBreakdown;
+    if (!pricing || Number(pricing.adjustmentFeePaise || 0) <= 0) {
+      return {
+        baseAmount: toRupeesString(session.amountPaise),
+        baseAmountPaise: String(session.amountPaise),
+        adjustmentFee: '0.00',
+        adjustmentFeePaise: '0',
+        adjustmentLabel: null
+      };
+    }
+    return {
+      baseAmount: toRupeesString(pricing.baseAmountPaise),
+      baseAmountPaise: String(pricing.baseAmountPaise),
+      adjustmentFee: toRupeesString(pricing.adjustmentFeePaise),
+      adjustmentFeePaise: String(pricing.adjustmentFeePaise),
+      adjustmentLabel: pricing.label || 'Small adjustment fee'
+    };
   }
 
   // POST /api/v1/payments
@@ -100,6 +121,7 @@ export function registerPaymentRoutes(server, ctx) {
       return;
     }
     const requestedCurrency = (body.currency || 'INR').toUpperCase();
+    const applySmallAdjustmentFee = body.applySmallAdjustmentFee === true;
 
     const isExplicitTestAutoActivate = body.autoActivate === true || body.autoActivate === 'true';
     if (isExplicitTestAutoActivate) {
@@ -180,7 +202,10 @@ export function registerPaymentRoutes(server, ctx) {
         return;
       }
       const existingCurrency = (existing.currency || 'INR').toUpperCase();
-      if (existing.amountPaise !== amountPaise || existingCurrency !== requestedCurrency) {
+      const existingPricing = existing.metadata?.pricingBreakdown || null;
+      const existingHasAdjustment = Number(existingPricing?.adjustmentFeePaise || 0) > 0;
+      const existingBaseAmountPaise = existingHasAdjustment ? Number(existingPricing.baseAmountPaise) : Number(existing.amountPaise);
+      if (existingBaseAmountPaise !== Number(amountPaise) || existingHasAdjustment !== applySmallAdjustmentFee || existingCurrency !== requestedCurrency) {
         HttpServer.json(res, 409, {
           error: 'ORDER_AMOUNT_MISMATCH',
           code: 'ORDER_AMOUNT_MISMATCH',
@@ -268,6 +293,22 @@ export function registerPaymentRoutes(server, ctx) {
     const isCounterPayment = requestedMethod === PaymentMethod.CASH_COUNTER || requestedMethod === PaymentMethod.CARD_COUNTER;
     const isCod = requestedMethod === PaymentMethod.COD;
     const isManualUpi = requestedMethod === PaymentMethod.MANUAL_UPI;
+    if (applySmallAdjustmentFee && ![PaymentMethod.UPI, PaymentMethod.MANUAL_UPI].includes(requestedMethod)) {
+      HttpServer.json(res, 400, { error: 'The small adjustment fee can only be applied to UPI payments.', code: 'ADJUSTMENT_FEE_UPI_ONLY' });
+      return;
+    }
+    const adjustmentFeePaise = applySmallAdjustmentFee ? BigInt(randomInt(10, 100)) : 0n;
+    const totalAmountPaise = amountPaise + adjustmentFeePaise;
+    if (totalAmountPaise > BigInt(Number.MAX_SAFE_INTEGER)) {
+      HttpServer.json(res, 400, { error: 'Payment amount exceeds the supported range.' });
+      return;
+    }
+    const pricingBreakdown = applySmallAdjustmentFee ? {
+      baseAmountPaise: Number(amountPaise),
+      adjustmentFeePaise: Number(adjustmentFeePaise),
+      totalAmountPaise: Number(totalAmountPaise),
+      label: 'Small adjustment fee'
+    } : null;
     if (!isCounterPayment && !isCod && !isManualUpi && observerHealthEnforced()) {
       const health = await checkUpiServerHealth(ctx, [], 'ONLINE', merchant.id);
       if (!upiObserversAcceptingPayments(health)) {
@@ -352,8 +393,11 @@ export function registerPaymentRoutes(server, ctx) {
     const shouldActivateNow = isCounterPayment || isExplicitTestAutoActivate;
     const initialStatus = isCounterPayment ? PaymentStatus.ACTIVE : PaymentStatus.INITIATED;
 
+    const suppliedMetadata = body.metadata && typeof body.metadata === 'object' ? body.metadata : {};
+    const { pricingBreakdown: _untrustedPricingBreakdown, ...safeMerchantMetadata } = suppliedMetadata;
     const sessionMetadata = {
-      ...(body.metadata || {}),
+      ...safeMerchantMetadata,
+      ...(pricingBreakdown ? { pricingBreakdown } : {}),
       ...(receivingAccountSnapshot ? { receivingAccountSnapshot } : {})
     };
 
@@ -367,7 +411,7 @@ export function registerPaymentRoutes(server, ctx) {
       customerId,
       receivingAccountId,
       orderId: body.orderId,
-      amountPaise,
+      amountPaise: totalAmountPaise,
       currency: body.currency || 'INR',
       method: requestedMethod,
       status: initialStatus,
@@ -398,8 +442,9 @@ export function registerPaymentRoutes(server, ctx) {
     HttpServer.json(res, 201, {
       paymentId: session.id,
       orderId: session.orderId,
-      amount: toRupeesString(amountPaise),
-      amountPaise: amountPaise.toString(),
+      amount: toRupeesString(totalAmountPaise),
+      amountPaise: totalAmountPaise.toString(),
+      ...pricingFieldsForSession(session),
       currency: session.currency,
       status: queueResult.status,
       queuePosition: queueResult.queuePosition,
@@ -426,6 +471,7 @@ export function registerPaymentRoutes(server, ctx) {
       orderId: session.orderId,
       amount: toRupeesString(session.amountPaise),
       amountPaise: session.amountPaise.toString(),
+      ...pricingFieldsForSession(session),
       currency: session.currency,
       status: publicStatus,
       settlementState: settlementStateFor(publicStatus),
