@@ -58,6 +58,27 @@ describe('Merchant SDK Integration Tests', () => {
     assert.ok(['INITIATED', 'ACTIVE', 'QUEUED'].includes(payment.status));
   });
 
+  test('SDK forwards opt-in adjustment fee and preserves it across retries', async () => {
+    const params = {
+      orderId: 'SDK-ADJUSTMENT-1001',
+      amount: '88.00',
+      currency: 'INR',
+      applySmallAdjustmentFee: true
+    };
+
+    const created = await client.createPayment(params);
+    assert.equal(created.baseAmount, '88.00');
+    assert.equal(created.adjustmentLabel, 'Small adjustment fee');
+    const feePaise = Number(created.adjustmentFeePaise);
+    assert.ok(Number.isInteger(feePaise) && feePaise >= 10 && feePaise <= 99);
+    assert.equal(Number(created.amountPaise), 8800 + feePaise);
+
+    const retried = await client.createPayment(params);
+    assert.equal(retried.paymentId, created.paymentId);
+    assert.equal(retried.amountPaise, created.amountPaise);
+    assert.equal(retried.adjustmentFeePaise, created.adjustmentFeePaise);
+  });
+
   test('queries payment status and details', async () => {
     const created = await client.createPayment({
       orderId: 'SDK-ORDER-1002',
