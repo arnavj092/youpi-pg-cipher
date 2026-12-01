@@ -8,13 +8,15 @@ test('FamApp risk matching only accepts the enabled allowlisted package and #fam
     source: 'ANDROID_OBSERVER',
     notificationPackage: 'com.fampay.in',
     rawText: '#fampaid ₹49.37',
-    amountPaise: 4937
+    amountPaise: 4937,
+    notificationId: 'com.fampay.in:key:1700000000000'
   };
   assert.equal(isFamPayRiskObservation(base), true);
   assert.equal(isFamPayRiskObservation({ ...base, enabled: false }), false);
   assert.equal(isFamPayRiskObservation({ ...base, notificationPackage: 'com.fake.app' }), false);
   assert.equal(isFamPayRiskObservation({ ...base, rawText: '₹49.37 paid' }), false);
   assert.equal(isFamPayRiskObservation({ ...base, amountPaise: 0 }), false);
+  assert.equal(isFamPayRiskObservation({ ...base, notificationId: '' }), false);
   assert.equal(isFamPayRiskObservation({ ...base, source: 'SMS' }), false);
 });
 
