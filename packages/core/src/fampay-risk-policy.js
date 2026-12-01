@@ -9,7 +9,8 @@ export function isFamPayRiskObservation({
   source,
   notificationPackage,
   rawText,
-  amountPaise
+  amountPaise,
+  notificationId
 }) {
   let paise;
   try { paise = BigInt(amountPaise); } catch { return false; }
@@ -17,6 +18,7 @@ export function isFamPayRiskObservation({
     && String(source || '').toUpperCase() === 'ANDROID_OBSERVER'
     && String(notificationPackage || '').toLowerCase() === FAMPAY_RISK_POLICY.notificationPackage
     && /#fampaid/i.test(String(rawText || ''))
+    && Boolean(String(notificationId || '').trim())
     && paise > 0n;
 }
 
