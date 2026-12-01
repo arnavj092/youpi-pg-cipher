@@ -129,7 +129,7 @@ When enabled, the gateway may return (for example) `baseAmount: "49.00"`, `adjus
 
 ---
 
-## 3. Direct REST API Integration (Without SDK)
+## 4. Direct REST API Integration (Without SDK)
 
 If integrating from Python, Go, PHP, or Java:
 
