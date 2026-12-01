@@ -111,6 +111,7 @@ Merchants may opt in per order by setting `applySmallAdjustmentFee: true` in the
 - The gateway's `amount` and `amountPaise` response fields represent the **final payable total**. The same total is stored in the session and used to build the UPI QR/intent and match observations.
 - The response and checkout state also return `baseAmount`, `adjustmentFee`, `adjustmentFeePaise`, and `adjustmentLabel`. Checkout displays the base price, **Small adjustment fee**, and total before payment.
 - Repeated requests for the same order reuse the original fee; they do not generate a new amount. A changed base amount or a changed fee setting for the same order is rejected.
+- The gateway avoids reusing a final amount assigned to another pending or recently matched order for the same merchant. If all 90 adjustment values are occupied, order creation fails with `409 ADJUSTMENT_AMOUNT_SPACE_EXHAUSTED` rather than silently creating a collision.
 - The feature is opt-in and applies only to `UPI` and `MANUAL_UPI`; COD and counter payments are not surcharged.
 - The checkout amount is displayed transparently. The adjustment helps distinguish concurrent orders but is not proof of bank settlement or a unique payment identity.
 
