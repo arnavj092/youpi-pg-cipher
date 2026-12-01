@@ -22,8 +22,9 @@ A notification is considered for risk matching only when all of these are true:
    checkout's payment-confirmation control.
 6. Exactly one `ACTIVE` or `PROCESSING` order on that receiving account has
    the exact amount, and it is the session being attributed.
-7. The FamApp notification's Android post time is within an absolute 120 seconds
-   of `processing_started_at`.
+7. The FamApp notification's Android post time is at or after `processing_started_at`
+   and no more than 120 seconds after it. Notifications posted before confirmation
+   are not eligible for automatic matching.
 8. The Android notification ID is included in the signed payload and used as
    the observation's deduplication fingerprint.
 
@@ -58,7 +59,7 @@ Both switches must be enabled deliberately:
 
 Both default to `false`. The processing timer defaults to five minutes so delayed
 observer events can still be held for review; the FamApp auto-match rule itself
-remains strictly limited to an absolute 120-second window around payment confirmation.
+remains strictly limited to the 120 seconds immediately after payment confirmation.
 
 ## Mandatory validation before enabling
 
