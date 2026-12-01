@@ -3,6 +3,25 @@ import { toRupeesString, buildUpiUri, PaymentStatus, PaymentMethod, UPI_PROVIDER
 import { validateSessionDeviceAccess, verifyRegisteredDeviceCredentials } from '@youpi/core';
 import { isAdminRequest, isPaymentOwner } from '../auth-guard.js';
 
+function getCheckoutPricing(session) {
+  const saved = session?.metadata?.paymentPricing || {};
+  const total = BigInt(session.amountPaise);
+  let base = total;
+  let adjustment = 0n;
+  try {
+    if (saved.baseAmountPaise !== undefined) base = BigInt(saved.baseAmountPaise);
+    if (saved.adjustmentPaise !== undefined) adjustment = BigInt(saved.adjustmentPaise);
+    if (base < 1n || adjustment < 0n || base + adjustment !== total) throw new Error('Invalid payment pricing.');
+  } catch { base = total; adjustment = 0n; }
+  return {
+    baseAmount: toRupeesString(base), baseAmountPaise: base.toString(),
+    adjustmentAmount: toRupeesString(adjustment), adjustmentPaise: adjustment.toString(),
+    adjustmentLabel: adjustment > 0n ? 'Payment identification adjustment' : null,
+    totalAmount: toRupeesString(total), totalAmountPaise: total.toString()
+  };
+}
+
+
 const CLOSED_CHECKOUT_STATES = [
   PaymentStatus.SUCCESS,
   PaymentStatus.OBSERVED_SUCCESS,
@@ -470,6 +489,7 @@ export function registerCheckoutRoutes(server, ctx) {
         orderId: session.orderId,
         amount: toRupeesString(session.amountPaise),
         amountPaise: session.amountPaise.toString(),
+        ...getCheckoutPricing(session),
         currency: session.currency,
         status: session.status,
         method: session.method,
@@ -682,6 +702,7 @@ export function registerCheckoutRoutes(server, ctx) {
       merchantName: merchant?.businessName || 'Merchant',
       amount: toRupeesString(session.amountPaise),
       amountPaise: session.amountPaise.toString(),
+      ...getCheckoutPricing(session),
       currency: session.currency,
       status: session.status,
       reason: session.metadata?.cancelledReason || null,
