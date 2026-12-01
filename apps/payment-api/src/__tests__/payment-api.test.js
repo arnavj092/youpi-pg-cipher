@@ -125,6 +125,32 @@ describe('Payment API End-to-End HTTP Integration Tests', () => {
     assert.equal(checkout.body.amountPaise, created.body.amountPaise);
   });
 
+  test('UPI adjustment amounts do not collide with another pending order for the merchant', async () => {
+    const first = await request('/api/v1/payments', {
+      method: 'POST',
+      body: {
+        orderId: 'HTTP-ADJUSTMENT-UNIQUE-001',
+        amount: '62.00',
+        currency: 'INR',
+        applySmallAdjustmentFee: true
+      }
+    });
+    const second = await request('/api/v1/payments', {
+      method: 'POST',
+      body: {
+        orderId: 'HTTP-ADJUSTMENT-UNIQUE-002',
+        amount: '62.00',
+        currency: 'INR',
+        applySmallAdjustmentFee: true
+      }
+    });
+
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    assert.notEqual(first.body.amountPaise, second.body.amountPaise);
+    assert.notEqual(first.body.adjustmentFeePaise, second.body.adjustmentFeePaise);
+  });
+
   test('Small adjustment fee is rejected for COD and counter payment methods', async () => {
     const res = await request('/api/v1/payments', {
       method: 'POST',
