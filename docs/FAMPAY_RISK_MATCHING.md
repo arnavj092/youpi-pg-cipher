@@ -15,8 +15,9 @@ A notification is considered for risk matching only when all of these are true:
    includes `#fampaid`.
 3. The server resolves the receiving account from the paired device's merchant;
    a client-supplied account ID cannot override it.
-4. A positive amount in paise was parsed by the listener and the exact amount
-   equals the pending YOUPI session amount.
+4. The server independently parses a positive currency amount in paise from the
+   raw notification text and requires it to equal the amount sent by the paired
+   device. The exact server-parsed amount must equal the pending YOUPI session.
 5. The customer has moved the payment session to `PROCESSING` by pressing the
    checkout's payment-confirmation control.
 6. Exactly one `ACTIVE` or `PROCESSING` order on that receiving account has
@@ -34,10 +35,12 @@ to contain one.
 
 - A unique exact-amount match inside the 120-second window may emit
   `OBSERVED_SUCCESS` with a `metadata.fampayRiskMatch` evidence object.
-- Multiple matching sessions, wrong state, wrong amount, missing verified
-  receiving-account context, or an event outside the window are held for
-  `MANUAL_REVIEW`.
-- Duplicate notification deliveries are ignored.
+- Multiple matching sessions, wrong state, server/device amount disagreement,
+  a different session amount, missing verified receiving-account context, or
+  an event outside the window are held for `MANUAL_REVIEW`.
+- Duplicate notification deliveries are ignored. A later FamApp notification
+  for a session already in `OBSERVED_SUCCESS` is recorded as a duplicate and
+  cannot downgrade or reopen that session.
 - `OBSERVED_SUCCESS` from ordinary observers does not grant entitlement.
 
 This is **risk-based push-notification attribution, not bank-statement
