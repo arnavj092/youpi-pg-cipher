@@ -20,7 +20,11 @@ function isRateLimited(req, pathname) {
   const now = Date.now();
   const ip = req.socket?.remoteAddress || 'unknown';
   const windowMs = 60_000;
-  const limit = pathname === '/api/v1/payments' ? 20
+  // Integration suites issue many valid payment-creation requests from one
+  // loopback address. Keep a finite test limit, but do not let the production
+  // throttle mask the behavior those suites are intended to exercise.
+  const paymentLimit = process.env.NODE_ENV === 'test' ? 1_000 : 20;
+  const limit = pathname === '/api/v1/payments' ? paymentLimit
     : (/\/manual-utr$/.test(pathname) ? 8 : 120);
   const key = `${ip}:${pathname}`;
   let bucket = requestWindows.get(key);

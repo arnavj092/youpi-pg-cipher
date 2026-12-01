@@ -69,7 +69,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Duplicate active payment session detected on another device.
+          description: Duplicate active payment session detected on another device, or no unused per-order UPI adjustment amount is available.
           content:
             application/json:
               schema:
@@ -151,8 +151,12 @@ components:
           example: "ORDER-1001"
         amount:
           type: string
-          description: Amount in Indian Rupees (INR) with up to 2 decimal places.
-          example: "499.00"
+          description: Base amount in Indian Rupees (INR) with up to 2 decimal places, before any optional gateway adjustment.
+          example: "49.00"
+        applySmallAdjustmentFee:
+          type: boolean
+          default: false
+          description: When true, UPI and MANUAL_UPI orders receive a server-generated, persisted adjustment of ₹0.10–₹0.99. The adjustment is disclosed at checkout and remains stable for retries.
         currency:
           type: string
           default: "INR"
@@ -195,10 +199,32 @@ components:
           example: "ORDER-1001"
         amount:
           type: string
-          example: "499.00"
+          description: Final payable amount, including the optional adjustment.
+          example: "49.37"
         amountPaise:
           type: string
-          example: "49900"
+          description: Final payable amount in paise.
+          example: "4937"
+        baseAmount:
+          type: string
+          description: Original merchant-supplied amount before adjustment.
+          example: "49.00"
+        baseAmountPaise:
+          type: string
+          description: Original amount in paise.
+          example: "4900"
+        adjustmentFee:
+          type: string
+          description: Small adjustment fee; "0.00" when disabled.
+          example: "0.37"
+        adjustmentFeePaise:
+          type: string
+          description: Adjustment fee in paise; "0" when disabled.
+          example: "37"
+        adjustmentLabel:
+          type: string
+          nullable: true
+          example: "Small adjustment fee"
         currency:
           type: string
           example: "INR"
@@ -224,10 +250,32 @@ components:
           example: "ORDER-1001"
         amount:
           type: string
-          example: "499.00"
+          description: Final payable amount, including the optional adjustment.
+          example: "49.37"
         amountPaise:
           type: string
-          example: "49900"
+          description: Final payable amount in paise.
+          example: "4937"
+        baseAmount:
+          type: string
+          description: Original merchant-supplied amount before adjustment.
+          example: "49.00"
+        baseAmountPaise:
+          type: string
+          description: Original amount in paise.
+          example: "4900"
+        adjustmentFee:
+          type: string
+          description: Small adjustment fee; "0.00" when disabled.
+          example: "0.37"
+        adjustmentFeePaise:
+          type: string
+          description: Adjustment fee in paise; "0" when disabled.
+          example: "37"
+        adjustmentLabel:
+          type: string
+          nullable: true
+          example: "Small adjustment fee"
         currency:
           type: string
           example: "INR"

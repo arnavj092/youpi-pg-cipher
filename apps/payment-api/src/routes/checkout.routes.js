@@ -3,6 +3,26 @@ import { toRupeesString, buildUpiUri, PaymentStatus, PaymentMethod, UPI_PROVIDER
 import { validateSessionDeviceAccess, verifyRegisteredDeviceCredentials } from '@youpi/core';
 import { isAdminRequest, isPaymentOwner } from '../auth-guard.js';
 
+function checkoutPricingFields(session) {
+  const pricing = session?.metadata?.pricingBreakdown;
+  if (!pricing || Number(pricing.adjustmentFeePaise || 0) <= 0) {
+    return {
+      baseAmount: toRupeesString(session.amountPaise),
+      baseAmountPaise: String(session.amountPaise),
+      adjustmentFee: '0.00',
+      adjustmentFeePaise: '0',
+      adjustmentLabel: null
+    };
+  }
+  return {
+    baseAmount: toRupeesString(pricing.baseAmountPaise),
+    baseAmountPaise: String(pricing.baseAmountPaise),
+    adjustmentFee: toRupeesString(pricing.adjustmentFeePaise),
+    adjustmentFeePaise: String(pricing.adjustmentFeePaise),
+    adjustmentLabel: pricing.label || 'Small adjustment fee'
+  };
+}
+
 const CLOSED_CHECKOUT_STATES = [
   PaymentStatus.SUCCESS,
   PaymentStatus.OBSERVED_SUCCESS,
@@ -470,6 +490,7 @@ export function registerCheckoutRoutes(server, ctx) {
         orderId: session.orderId,
         amount: toRupeesString(session.amountPaise),
         amountPaise: session.amountPaise.toString(),
+        ...checkoutPricingFields(session),
         currency: session.currency,
         status: session.status,
         method: session.method,
@@ -682,6 +703,7 @@ export function registerCheckoutRoutes(server, ctx) {
       merchantName: merchant?.businessName || 'Merchant',
       amount: toRupeesString(session.amountPaise),
       amountPaise: session.amountPaise.toString(),
+      ...checkoutPricingFields(session),
       currency: session.currency,
       status: session.status,
       reason: session.metadata?.cancelledReason || null,

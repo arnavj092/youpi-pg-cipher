@@ -1650,6 +1650,23 @@
 
     function renderState(data) {
       state = data;
+
+      // The gateway's persisted paise breakdown is the source of truth for checkout.
+      // The final amount shown here is also the amount encoded into the UPI QR/intent.
+      const pricingBox = document.getElementById('ypgPricingBreakdown');
+      const hasAdjustmentFee = Number(data.adjustmentFeePaise || 0) > 0;
+      if (pricingBox) pricingBox.hidden = !hasAdjustmentFee;
+      if (hasAdjustmentFee) {
+        const baseAmountEl = document.getElementById('ypgBaseAmount');
+        const feeLabelEl = document.getElementById('ypgAdjustmentLabel');
+        const feeAmountEl = document.getElementById('ypgAdjustmentFee');
+        const totalAmountEl = document.getElementById('ypgTotalAmount');
+        if (baseAmountEl) baseAmountEl.textContent = `₹${data.baseAmount}`;
+        if (feeLabelEl) feeLabelEl.textContent = data.adjustmentLabel || 'Small adjustment fee';
+        if (feeAmountEl) feeAmountEl.textContent = `₹${data.adjustmentFee}`;
+        if (totalAmountEl) totalAmountEl.textContent = `₹${data.amount}`;
+      }
+
       const manualUtrPanel = document.getElementById('manualUtrPanel');
       const manualUtrPending = document.getElementById('manualUtrPending');
       const manualUtrButton = document.getElementById('btnContinuePayment');

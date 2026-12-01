@@ -92,6 +92,80 @@ describe('Payment API End-to-End HTTP Integration Tests', () => {
     assert.ok(res.body.recoveryStats);
   });
 
+  test('Small UPI adjustment fee is random, locked to the order, and returned in checkout state', async () => {
+    const payload = {
+      orderId: 'HTTP-ADJUSTMENT-001',
+      amount: '49.00',
+      currency: 'INR',
+      applySmallAdjustmentFee: true
+    };
+
+    const created = await request('/api/v1/payments', { method: 'POST', body: payload });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.baseAmount, '49.00');
+    assert.equal(created.body.adjustmentLabel, 'Small adjustment fee');
+
+    const feePaise = Number(created.body.adjustmentFeePaise);
+    assert.ok(Number.isInteger(feePaise) && feePaise >= 10 && feePaise <= 99);
+    assert.equal(created.body.adjustmentFee, `0.${String(feePaise).padStart(2, '0')}`);
+    assert.equal(Number(created.body.amountPaise), 4900 + feePaise);
+    assert.equal(created.body.amount, `49.${String(feePaise).padStart(2, '0')}`);
+
+    // Retrying the same merchant order must reuse the original amount, never roll a new fee.
+    const retried = await request('/api/v1/payments', { method: 'POST', body: payload });
+    assert.equal(retried.status, 200);
+    assert.equal(retried.body.paymentId, created.body.paymentId);
+    assert.equal(retried.body.amountPaise, created.body.amountPaise);
+    assert.equal(retried.body.adjustmentFeePaise, created.body.adjustmentFeePaise);
+
+    const checkout = await request(`/api/v1/checkout/${created.body.paymentId}/state`);
+    assert.equal(checkout.status, 200);
+    assert.equal(checkout.body.baseAmount, '49.00');
+    assert.equal(checkout.body.adjustmentFeePaise, created.body.adjustmentFeePaise);
+    assert.equal(checkout.body.amountPaise, created.body.amountPaise);
+  });
+
+  test('UPI adjustment amounts do not collide with another pending order for the merchant', async () => {
+    const first = await request('/api/v1/payments', {
+      method: 'POST',
+      body: {
+        orderId: 'HTTP-ADJUSTMENT-UNIQUE-001',
+        amount: '62.00',
+        currency: 'INR',
+        applySmallAdjustmentFee: true
+      }
+    });
+    const second = await request('/api/v1/payments', {
+      method: 'POST',
+      body: {
+        orderId: 'HTTP-ADJUSTMENT-UNIQUE-002',
+        amount: '62.00',
+        currency: 'INR',
+        applySmallAdjustmentFee: true
+      }
+    });
+
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    assert.notEqual(first.body.amountPaise, second.body.amountPaise);
+    assert.notEqual(first.body.adjustmentFeePaise, second.body.adjustmentFeePaise);
+  });
+
+  test('Small adjustment fee is rejected for COD and counter payment methods', async () => {
+    const res = await request('/api/v1/payments', {
+      method: 'POST',
+      body: {
+        orderId: 'HTTP-ADJUSTMENT-COD-001',
+        amount: '49.00',
+        currency: 'INR',
+        method: 'COD',
+        applySmallAdjustmentFee: true
+      }
+    });
+    assert.equal(res.status, 400);
+    assert.equal(res.body.code, 'ADJUSTMENT_FEE_UPI_ONLY');
+  });
+
   test('Complete payment lifecycle: creation, queue, payment-done, observation attribution & promotion', async () => {
     // 1. Create first payment session (Customer A -> ₹200)
     const payA = await request('/api/v1/payments', {

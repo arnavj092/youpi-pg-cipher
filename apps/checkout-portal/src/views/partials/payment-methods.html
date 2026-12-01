@@ -136,6 +136,20 @@
                   </div>
                 </div>
 
+                <!-- Final amount breakdown: shown only when the server generated an adjustment. -->
+                <div id="ypgPricingBreakdown" hidden aria-live="polite"
+                  style="background:#ffffff; border:1px solid var(--ypg-border); border-radius:12px; padding:13px 15px; margin:12px 0; color:var(--ypg-text-dark);">
+                  <div style="display:flex; justify-content:space-between; gap:12px; font-size:12px; margin-bottom:7px;">
+                    <span>Plan price</span><strong id="ypgBaseAmount">₹0.00</strong>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; gap:12px; font-size:12px; margin-bottom:9px;">
+                    <span id="ypgAdjustmentLabel">Small adjustment fee</span><strong id="ypgAdjustmentFee">₹0.00</strong>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; gap:12px; border-top:1px dashed var(--ypg-border); padding-top:9px; font-size:13px; font-weight:800;">
+                    <span>Total payable</span><strong id="ypgTotalAmount">₹0.00</strong>
+                  </div>
+                </div>
+
                 <!-- Core UPI QR Card -->
                 <div class="ypg-qr-card-container">
                   <!-- Left: QR Box -->

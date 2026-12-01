@@ -27,7 +27,8 @@ export class YoupiPaymentClient {
    *   returnUrl?: string,
    *   customer?: { phoneNumber: string, fullName?: string },
    *   metadata?: Record<string, any>,
-   *   idempotencyKey?: string
+   *   idempotencyKey?: string,
+   *   applySmallAdjustmentFee?: boolean
    * }} params
    * @returns {Promise<{
    *   paymentId: string,
@@ -64,7 +65,8 @@ export class YoupiPaymentClient {
       currency: params.currency || 'INR',
       returnUrl: params.returnUrl,
       customer: params.customer,
-      metadata: params.metadata
+      metadata: params.metadata,
+      applySmallAdjustmentFee: params.applySmallAdjustmentFee === true
     };
     if (params.autoActivate === true) {
       payload.autoActivate = true;
