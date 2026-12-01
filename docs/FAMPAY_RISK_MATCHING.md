@@ -53,9 +53,9 @@ Both switches must be enabled deliberately:
 - YOUPI API: `YOUPI_FAMPAY_AMOUNT_TIME_MATCH_ENABLED=true`
 - CIPHER backend: `CIPHER_YOUPI_FAMPAY_RISK_AUTO_ACTIVATE=true`
 
-Both default to `false`. The processing timer defaults to 150 seconds to permit
-notification transport; the FamApp attribution rule remains strictly 120
-seconds from payment confirmation.
+Both default to `false`. The processing timer defaults to five minutes so delayed
+observer events can still be held for review; the FamApp auto-match rule itself
+remains strictly limited to an absolute 120-second window around payment confirmation.
 
 ## Mandatory validation before enabling
 
