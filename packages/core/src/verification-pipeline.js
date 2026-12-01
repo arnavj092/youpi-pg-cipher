@@ -9,6 +9,7 @@ import {
 } from '@youpi/common';
 import { extractIntelligentAmount } from './bank-sms-parser.js';
 import { ObservationNormalizer } from './normalizer.js';
+import { FAMPAY_RISK_POLICY, isFamPayRiskObservation, isWithinFamPayConfirmationWindow } from './fampay-risk-policy.js';
 
 /**
  * Universal Institutional Identifier: Every official Indian bank alert domain ends with .bank.in
@@ -131,6 +132,14 @@ export class PaymentVerificationPipeline {
     // =========================================================================
     const rawNormalizedSource = (input.source || 'SMS').toUpperCase();
     const isGmailSource = rawNormalizedSource.includes('GMAIL') || rawNormalizedSource.includes('EMAIL');
+    const isFamPayRiskAlert = isFamPayRiskObservation({
+      enabled: process.env.YOUPI_FAMPAY_AMOUNT_TIME_MATCH_ENABLED === 'true',
+      source: rawNormalizedSource,
+      notificationPackage: input.notificationPackage,
+      rawText,
+      amountPaise: input.amountPaise,
+      notificationId: input.notificationId
+    });
     const source = isGmailSource ? 'GMAIL' : 'SMS';
     const messageId = input.messageId || (isTest
       ? `TEST-${crypto.randomUUID().slice(0, 8)}`
@@ -157,6 +166,8 @@ export class PaymentVerificationPipeline {
       received_at: receivedAt.toISOString(),
       body: rawText,
       raw: rawText, // Preserved exact raw text
+      notification_id: input.notificationId || null,
+      notification_package: input.notificationPackage || null,
       is_simulated: Boolean(input.isSimulated),
       is_test: isTest
     };
@@ -468,6 +479,71 @@ export class PaymentVerificationPipeline {
       };
     }
 
+    const holdFamPayForReview = ({ reason, details, failingStage, stage3: reviewStage3, stage4: reviewStage4, parsed }) => {
+      let held = false;
+      if (isFamPayRiskAlert && session?.id && [
+        PaymentStatus.ACTIVE,
+        PaymentStatus.PROCESSING
+      ].includes(session.status)) {
+        try {
+          session = this.sessionRepo.transitionToTerminal(
+            session.id,
+            PaymentStatus.MANUAL_REVIEW,
+            { reason }
+          );
+          held = true;
+          if (this.eventEmitter) {
+            this.eventEmitter.emit('PAYMENT.MANUAL_REVIEW', {
+              paymentId: session.id,
+              orderId: session.orderId,
+              merchantId: session.merchantId,
+              reason
+            });
+          }
+          if (this.auditRepo) {
+            this.auditRepo.log({
+              merchantId: session.merchantId,
+              entityType: 'PAYMENT_SESSION',
+              entityId: session.id,
+              action: 'FAMPAY_MATCH_HELD_FOR_MANUAL_REVIEW',
+              actorType: 'SYSTEM',
+              details: {
+                reason,
+                details,
+                observationId: messageId,
+                notificationId: input.notificationId || null,
+                observedAt: receivedAt.toISOString()
+              }
+            });
+          }
+        } catch (err) {
+          if (this.auditRepo) {
+            try {
+              this.auditRepo.log({
+                merchantId: session.merchantId,
+                entityType: 'PAYMENT_SESSION',
+                entityId: session.id,
+                action: 'FAMPAY_MANUAL_REVIEW_TRANSITION_FAILED',
+                actorType: 'SYSTEM',
+                details: { reason, error: err.message }
+              });
+            } catch {}
+          }
+        }
+      }
+      return buildResult({
+        finalStatus: held ? PaymentStatus.MANUAL_REVIEW : 'REJECTED',
+        failingStage,
+        failingCondition: reason,
+        failingReason: details,
+        stage2,
+        stage3: reviewStage3,
+        stage4: reviewStage4,
+        parsed,
+        session
+      });
+    };
+
     // =========================================================================
     // [ STAGE 3 ]: Payment Parser
     // =========================================================================
@@ -475,7 +551,7 @@ export class PaymentVerificationPipeline {
 
     // Invariant 1: Check CR/CREDIT/CREDITED indicator
     const creditKeywords = /(?:credited|credit|cr\b|deposit|deposited|received|transferred)/i;
-    if (!creditKeywords.test(rawText)) {
+    if (!creditKeywords.test(rawText) && !isFamPayRiskAlert) {
       stage3 = {
         stage: 3,
         name: 'PARSER',
@@ -540,7 +616,7 @@ export class PaymentVerificationPipeline {
       }
     }
 
-    if (!bankRef) {
+    if (!bankRef && !isFamPayRiskAlert) {
       stage3 = {
         stage: 3,
         name: 'PARSER',
@@ -559,8 +635,33 @@ export class PaymentVerificationPipeline {
       });
     }
 
-    // Invariant 4: Extract exact monetary amount
+    // Invariant 4: Always parse the amount from the raw notification on the server.
+    // FamApp's Android client sends its own parsed paise value as a cross-check only;
+    // the device-supplied amount is never the amount of record.
     const parsedAmount = extractIntelligentAmount(rawText);
+    if (isFamPayRiskAlert) {
+      let deviceAmountPaise = null;
+      try {
+        if (input.amountPaise !== undefined && input.amountPaise !== null) {
+          deviceAmountPaise = BigInt(input.amountPaise);
+        }
+      } catch { deviceAmountPaise = null; }
+      if (!parsedAmount || !deviceAmountPaise || deviceAmountPaise !== parsedAmount.amountPaise) {
+        stage3 = {
+          stage: 3,
+          name: 'PARSER',
+          status: 'MANUAL_REVIEW',
+          reason: 'FAMPAY_AMOUNT_FIELD_MISMATCH',
+          details: 'Server-parsed FamApp notification amount does not match the paired-device amount field.'
+        };
+        return holdFamPayForReview({
+          reason: 'FAMPAY_AMOUNT_FIELD_MISMATCH',
+          details: stage3.details,
+          failingStage: 3,
+          stage3
+        });
+      }
+    }
     if (!parsedAmount || !parsedAmount.amountPaise || parsedAmount.amountPaise <= 0n) {
       stage3 = {
         stage: 3,
@@ -592,7 +693,10 @@ export class PaymentVerificationPipeline {
       amount: parsedAmount.amountStr,
       bankReferenceNumber: bankRef,
       senderVpa,
-      receivedAt
+      receivedAt,
+      notificationId: input.notificationId || null,
+      notificationPackage: input.notificationPackage || null,
+      isFamPayRiskMatch: isFamPayRiskAlert
     };
 
     stage3 = {
@@ -750,6 +854,17 @@ export class PaymentVerificationPipeline {
         reason: 'AMOUNT_MISMATCH',
         details: `Payment amount mismatch: session requires ₹${expectedAmount}, but observation contains ₹${gotAmount}.`
       };
+      if (isFamPayRiskAlert) {
+        stage4.status = 'MANUAL_REVIEW';
+        return holdFamPayForReview({
+          reason: 'FAMPAY_AMOUNT_MISMATCH',
+          details: stage4.details,
+          failingStage: 4,
+          stage3,
+          stage4,
+          parsed: parsedData
+        });
+      }
       return buildResult({
         finalStatus: 'REJECTED',
         failingStage: 4,
@@ -780,6 +895,7 @@ export class PaymentVerificationPipeline {
       amountPaise: parsedData.amountPaise,
       source: observerSourceEnum,
       bankReferenceNumber: bankRef,
+      notificationId: input.notificationId,
       observedAt: receivedAt
     });
 
@@ -1139,6 +1255,42 @@ export class PaymentVerificationPipeline {
       });
     }
 
+    // Store the exact FamApp risk checks on the matched order. This marker is
+    // consumed by CIPHER and is never inferred from a generic observer event.
+    let fampayRiskChecks = null;
+    if (isFamPayRiskAlert && session?.id && session.status === PaymentStatus.PROCESSING) {
+      const candidateRows = this.db.query(`
+        SELECT id, status FROM payment_sessions
+        WHERE receiving_account_id = ? AND status IN ('ACTIVE', 'PROCESSING')
+          AND amount_paise = ?
+        ORDER BY created_at DESC
+      `, [session.receivingAccountId, Number(parsedData.amountPaise)]);
+      const uniquePendingOrder = candidateRows.length === 1 && candidateRows[0].id === session.id;
+      const confirmationAt = session.processingStartedAt || null;
+      const withinTwoMinutes = session.status === PaymentStatus.PROCESSING
+        && isWithinFamPayConfirmationWindow(receivedAt, confirmationAt, FAMPAY_RISK_POLICY.maxConfirmationDifferenceMs);
+      fampayRiskChecks = {
+        policy: FAMPAY_RISK_POLICY.id,
+        notificationPackage: FAMPAY_RISK_POLICY.notificationPackage,
+        exactAmountMatch: BigInt(session.amountPaise) === BigInt(parsedData.amountPaise),
+        withinTwoMinutes,
+        uniquePendingOrder,
+        duplicate: false,
+        receivingAccountVerified: input.receivingAccountVerified === true,
+        senderNameMatching: false,
+        utrPresent: Boolean(bankRef),
+        notificationId: input.notificationId || null,
+        observedAt: receivedAt.toISOString(),
+        paymentConfirmedAt: confirmationAt ? confirmationAt.toISOString() : null
+      };
+      const metadata = { ...(session.metadata || {}), fampayRiskMatch: fampayRiskChecks };
+      this.db.execute(
+        'UPDATE payment_sessions SET metadata = ?, updated_at = ? WHERE id = ?',
+        [JSON.stringify(metadata), new Date().toISOString(), session.id]
+      );
+      session.metadata = metadata;
+    }
+
     // Execute standard attribution engine process
     const normalized = ObservationNormalizer.normalize({
       source: observerSourceEnum,
@@ -1147,13 +1299,19 @@ export class PaymentVerificationPipeline {
         ...observation,
         raw: rawText,
         is_test: isTest,
+        notificationId: input.notificationId || null,
+        notificationPackage: input.notificationPackage || null,
+        receivingAccountVerified: input.receivingAccountVerified === true,
+        fampayRiskMatch: isFamPayRiskAlert,
+        fampayRiskChecks,
         targetSessionId: hasMultipleLiveAmountMatches ? undefined : (hasExplicitSessionId ? session?.id : session?.id)
       },
       amountPaise: parsedData.amountPaise,
       amount: parsedData.amount,
       observedAt: receivedAt,
       senderVpa: parsedData.senderVpa,
-      bankReferenceNumber: parsedData.bankReferenceNumber
+      bankReferenceNumber: parsedData.bankReferenceNumber,
+      notificationId: input.notificationId || null
     });
 
     const attributionResult = this.attributionEngine

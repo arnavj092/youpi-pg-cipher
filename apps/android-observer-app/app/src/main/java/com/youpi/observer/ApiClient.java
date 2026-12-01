@@ -154,6 +154,10 @@ public class ApiClient {
     }
 
     public boolean sendObservation(long amountPaise, double amount, String bankRef, String senderVpa, String title, String text, String packageName) {
+        return sendObservation(amountPaise, amount, bankRef, senderVpa, title, text, packageName, System.currentTimeMillis(), null);
+    }
+
+    public boolean sendObservation(long amountPaise, double amount, String bankRef, String senderVpa, String title, String text, String packageName, long observedAtMillis, String notificationId) {
         if (!isPaired()) return false;
 
         String deviceId = prefs.getString("device_id", null);
@@ -169,6 +173,9 @@ public class ApiClient {
             if (packageName != null && !packageName.isEmpty()) {
                 raw.put("package", packageName);
             }
+            if (notificationId != null && !notificationId.isEmpty()) {
+                raw.put("notificationId", notificationId);
+            }
 
             JSONObject json = new JSONObject();
             json.put("deviceId", deviceId);
@@ -176,7 +183,7 @@ public class ApiClient {
             json.put("amount", amount);
             json.put("bankReferenceNumber", bankRef);
             json.put("senderVpa", senderVpa);
-            json.put("observedAt", System.currentTimeMillis());
+            json.put("observedAt", observedAtMillis > 0 ? observedAtMillis : System.currentTimeMillis());
             json.put("rawNotification", raw);
 
             String bodyString = json.toString();

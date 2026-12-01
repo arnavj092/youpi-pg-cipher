@@ -82,6 +82,7 @@ export class AndroidObserverDriver {
       deviceId: this.deviceId,
       clientMessageId: obs.clientMessageId,
       receivingAccountId: obs.receivingAccountId || '00000000-0000-0000-0000-000000000002',
+      paymentSessionId: obs.paymentSessionId,
       amount: obs.amount,
       amountPaise: obs.amountPaise !== undefined ? obs.amountPaise.toString() : undefined,
       observedAt: (obs.observedAt instanceof Date ? obs.observedAt : new Date(obs.observedAt || Date.now())).toISOString(),
