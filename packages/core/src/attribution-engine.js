@@ -431,6 +431,33 @@ export class AttributionEngine {
     }
 
     if (normalizedObs.rawPayload?.fampayRiskMatch === true) {
+      if (currentSession?.status === PaymentStatus.OBSERVED_SUCCESS) {
+        this.obsRepo.markDuplicate(savedObs.id);
+        if (this.auditRepo) {
+          this.auditRepo.log({
+            merchantId: currentSession.merchantId,
+            entityType: 'PAYMENT_SESSION',
+            entityId: currentSession.id,
+            action: 'LATE_FAMPAY_NOTIFICATION_IGNORED',
+            actorType: 'OBSERVER',
+            details: {
+              observationId: savedObs.id,
+              notificationId: normalizedObs.rawPayload?.notificationId || null,
+              amountPaise: normalizedObs.amountPaise.toString()
+            }
+          });
+        }
+        return {
+          attributed: false,
+          duplicate: true,
+          lateMatch: false,
+          paymentSessionId: currentSession.id,
+          observationId: savedObs.id,
+          outcomeStatus: ObservationAttributionStatus.DUPLICATE_IGNORED,
+          reason: 'SESSION_ALREADY_OBSERVED'
+        };
+      }
+
       const candidateRows = this.sessionRepo.db.query(`
         SELECT * FROM payment_sessions
         WHERE receiving_account_id = ?
