@@ -1211,6 +1211,7 @@ export class PaymentVerificationPipeline {
         is_test: isTest,
         notificationId: input.notificationId || null,
         notificationPackage: input.notificationPackage || null,
+        receivingAccountVerified: input.receivingAccountVerified === true,
         fampayRiskMatch: isFamPayRiskAlert,
         fampayRiskChecks,
         targetSessionId: hasMultipleLiveAmountMatches ? undefined : (hasExplicitSessionId ? session?.id : session?.id)
