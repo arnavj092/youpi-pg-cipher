@@ -95,8 +95,10 @@ public class PaymentNotificationListenerService extends NotificationListenerServ
         }
 
         String full = (title + " " + text).toLowerCase();
-        // Check if this looks like a credit / payment received notification
-        if (!full.contains("received") && !full.contains("credited") && !full.contains("deposit") && !full.contains("paid you")) {
+        final boolean isFamPayPaidAlert = "com.fampay.in".equals(pkgName) && full.contains("#fampaid");
+        // FamApp's recipient push uses #fampaid instead of the usual bank credit wording.
+        // Only this exact marker from the allowlisted FamApp package gets the special path.
+        if (!isFamPayPaidAlert && !full.contains("received") && !full.contains("credited") && !full.contains("deposit") && !full.contains("paid you")) {
             return;
         }
 
@@ -129,13 +131,15 @@ public class PaymentNotificationListenerService extends NotificationListenerServ
         final String finalTitle = title;
         final String finalTex = text;
         final String finalPkg = pkgName;
+        final long finalObservedAt = sbn.getPostTime() > 0 ? sbn.getPostTime() : System.currentTimeMillis();
+        final String finalNotificationId = pkgName + ":" + sbn.getKey() + ":" + finalObservedAt;
 
         Log.i(TAG, "Captured UPI credit notification: ₹" + amount + " UTR: " + bankRef + " from pkg: " + pkgName);
 
         new Thread(new Runnable() {
             @Override
             public void run() {
-                apiClient.sendObservation(amountPaise, finalAmount, finalBankRef, finalVpa, finalTitle, finalTex, finalPkg);
+                apiClient.sendObservation(amountPaise, finalAmount, finalBankRef, finalVpa, finalTitle, finalTex, finalPkg, finalObservedAt, finalNotificationId);
             }
         }).start();
     }
