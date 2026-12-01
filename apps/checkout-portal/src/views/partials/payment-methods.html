@@ -100,6 +100,17 @@
               <!-- VIEW A: PURE UPI QR INTERFACE -->
               <div id="viewUpiContent">
                 <h2 class="ypg-page-title">UPI QR Payment</h2>
+                <div id="ypgPaymentBreakdown" style="display:{{PAYMENT_BREAKDOWN_STYLE}}; margin:0 0 14px; padding:12px 14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; font-size:12px; color:#475569;">
+                  <div style="display:flex; justify-content:space-between; gap:12px; margin-bottom:6px;">
+                    <span>Plan price</span><span id="ypgBaseAmount">₹{{BASE_AMOUNT}}</span>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; gap:12px; margin-bottom:8px;">
+                    <span id="ypgAdjustmentLabel">{{ADJUSTMENT_LABEL}}</span><span id="ypgAdjustmentAmount">₹{{ADJUSTMENT_AMOUNT}}</span>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; gap:12px; padding-top:8px; border-top:1px solid #e2e8f0; color:#0f172a; font-weight:800;">
+                    <span>Total payable</span><span id="ypgTotalAmount">₹{{AMOUNT}}</span>
+                  </div>
+                </div>
 
                 <!-- Section Label & Countdown Timer -->
                 <div class="ypg-section-label-row">
