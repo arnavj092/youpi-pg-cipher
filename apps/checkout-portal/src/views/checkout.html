@@ -1715,6 +1715,20 @@
       if (pcMerchant) pcMerchant.textContent = data.merchantName || 'Merchant Name';
       const pcPrice = document.getElementById('pcPriceSummaryAmount');
       if (pcPrice && data.amount) pcPrice.textContent = `₹${data.amount}`;
+
+      // Render the immutable, server-calculated UPI price breakdown.
+      const adjustmentPaise = Number(data.adjustmentPaise || 0);
+      const paymentBreakdown = document.getElementById('ypgPaymentBreakdown');
+      if (paymentBreakdown) paymentBreakdown.style.display = adjustmentPaise > 0 ? 'block' : 'none';
+      const baseAmountEl = document.getElementById('ypgBaseAmount');
+      if (baseAmountEl) baseAmountEl.textContent = `₹${data.baseAmount || data.amount || '0.00'}`;
+      const adjustmentLabelEl = document.getElementById('ypgAdjustmentLabel');
+      if (adjustmentLabelEl) adjustmentLabelEl.textContent = data.adjustmentLabel || 'Payment identification adjustment';
+      const adjustmentAmountEl = document.getElementById('ypgAdjustmentAmount');
+      if (adjustmentAmountEl) adjustmentAmountEl.textContent = `₹${data.adjustmentAmount || '0.00'}`;
+      const totalAmountEl = document.getElementById('ypgTotalAmount');
+      if (totalAmountEl) totalAmountEl.textContent = `₹${data.totalAmount || data.amount || '0.00'}`;
+
       const pcAppBrand = document.getElementById('pcAppNameBrand');
       if (pcAppBrand) pcAppBrand.textContent = appName;
 
