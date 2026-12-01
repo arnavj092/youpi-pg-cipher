@@ -483,8 +483,7 @@ export class PaymentVerificationPipeline {
       let held = false;
       if (isFamPayRiskAlert && session?.id && [
         PaymentStatus.ACTIVE,
-        PaymentStatus.PROCESSING,
-        PaymentStatus.OBSERVED_SUCCESS
+        PaymentStatus.PROCESSING
       ].includes(session.status)) {
         try {
           session = this.sessionRepo.transitionToTerminal(
@@ -1259,7 +1258,7 @@ export class PaymentVerificationPipeline {
     // Store the exact FamApp risk checks on the matched order. This marker is
     // consumed by CIPHER and is never inferred from a generic observer event.
     let fampayRiskChecks = null;
-    if (isFamPayRiskAlert && session?.id) {
+    if (isFamPayRiskAlert && session?.id && session.status === PaymentStatus.PROCESSING) {
       const candidateRows = this.db.query(`
         SELECT id, status FROM payment_sessions
         WHERE receiving_account_id = ? AND status IN ('ACTIVE', 'PROCESSING')
