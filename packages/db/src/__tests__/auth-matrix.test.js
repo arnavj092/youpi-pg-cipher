@@ -565,6 +565,8 @@ test('Full 53-Point Customer Identity, Authentication & Payment Invariant Matrix
   } finally {
     await apiInstance.close();
     await new Promise(resolve => demoServer.close(resolve));
+    timingEngine.destroy();
+    attributionEngine.destroy();
     testDb.close();
   }
 });
