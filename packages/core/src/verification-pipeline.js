@@ -9,6 +9,7 @@ import {
 } from '@youpi/common';
 import { extractIntelligentAmount } from './bank-sms-parser.js';
 import { ObservationNormalizer } from './normalizer.js';
+import { FAMPAY_RISK_POLICY, isFamPayRiskObservation, isWithinFamPayConfirmationWindow } from './fampay-risk-policy.js';
 
 /**
  * Universal Institutional Identifier: Every official Indian bank alert domain ends with .bank.in
@@ -131,6 +132,13 @@ export class PaymentVerificationPipeline {
     // =========================================================================
     const rawNormalizedSource = (input.source || 'SMS').toUpperCase();
     const isGmailSource = rawNormalizedSource.includes('GMAIL') || rawNormalizedSource.includes('EMAIL');
+    const isFamPayRiskAlert = isFamPayRiskObservation({
+      enabled: process.env.YOUPI_FAMPAY_AMOUNT_TIME_MATCH_ENABLED === 'true',
+      source: rawNormalizedSource,
+      notificationPackage: input.notificationPackage,
+      rawText,
+      amountPaise: input.amountPaise
+    });
     const source = isGmailSource ? 'GMAIL' : 'SMS';
     const messageId = input.messageId || (isTest
       ? `TEST-${crypto.randomUUID().slice(0, 8)}`
@@ -157,6 +165,8 @@ export class PaymentVerificationPipeline {
       received_at: receivedAt.toISOString(),
       body: rawText,
       raw: rawText, // Preserved exact raw text
+      notification_id: input.notificationId || null,
+      notification_package: input.notificationPackage || null,
       is_simulated: Boolean(input.isSimulated),
       is_test: isTest
     };
@@ -475,7 +485,7 @@ export class PaymentVerificationPipeline {
 
     // Invariant 1: Check CR/CREDIT/CREDITED indicator
     const creditKeywords = /(?:credited|credit|cr\b|deposit|deposited|received|transferred)/i;
-    if (!creditKeywords.test(rawText)) {
+    if (!creditKeywords.test(rawText) && !isFamPayRiskAlert) {
       stage3 = {
         stage: 3,
         name: 'PARSER',
@@ -496,7 +506,8 @@ export class PaymentVerificationPipeline {
 
     // Invariant 2: Check Indian currency indicator (Rs, Rs., ₹, or INR)
     const currencyKeywords = /(?:\b(?:rs\.?|inr)\b|₹|(?:rs\.?|inr|₹)\s*\d|\d\s*(?:rs\.?|inr|₹))/i;
-    if (!currencyKeywords.test(rawText)) {
+    const hasTrustedFamPayAmount = isFamPayRiskAlert && input.amountPaise !== undefined && input.amountPaise !== null;
+    if (!currencyKeywords.test(rawText) && !hasTrustedFamPayAmount) {
       stage3 = {
         stage: 3,
         name: 'PARSER',
@@ -540,7 +551,7 @@ export class PaymentVerificationPipeline {
       }
     }
 
-    if (!bankRef) {
+    if (!bankRef && !isFamPayRiskAlert) {
       stage3 = {
         stage: 3,
         name: 'PARSER',
@@ -559,8 +570,19 @@ export class PaymentVerificationPipeline {
       });
     }
 
-    // Invariant 4: Extract exact monetary amount
-    const parsedAmount = extractIntelligentAmount(rawText);
+    // Invariant 4: Extract exact monetary amount. FamApp's signed listener supplies
+    // amountPaise from the currency pattern because its push notification has no UTR.
+    let parsedAmount;
+    if (isFamPayRiskAlert && input.amountPaise !== undefined && input.amountPaise !== null) {
+      try {
+        const amountPaise = BigInt(input.amountPaise);
+        parsedAmount = amountPaise > 0n
+          ? { amountPaise, amountStr: (Number(amountPaise) / 100).toFixed(2) }
+          : null;
+      } catch { parsedAmount = null; }
+    } else {
+      parsedAmount = extractIntelligentAmount(rawText);
+    }
     if (!parsedAmount || !parsedAmount.amountPaise || parsedAmount.amountPaise <= 0n) {
       stage3 = {
         stage: 3,
@@ -592,7 +614,10 @@ export class PaymentVerificationPipeline {
       amount: parsedAmount.amountStr,
       bankReferenceNumber: bankRef,
       senderVpa,
-      receivedAt
+      receivedAt,
+      notificationId: input.notificationId || null,
+      notificationPackage: input.notificationPackage || null,
+      isFamPayRiskMatch: isFamPayRiskAlert
     };
 
     stage3 = {
@@ -780,6 +805,7 @@ export class PaymentVerificationPipeline {
       amountPaise: parsedData.amountPaise,
       source: observerSourceEnum,
       bankReferenceNumber: bankRef,
+      notificationId: input.notificationId,
       observedAt: receivedAt
     });
 
@@ -1139,6 +1165,42 @@ export class PaymentVerificationPipeline {
       });
     }
 
+    // Store the exact FamApp risk checks on the matched order. This marker is
+    // consumed by CIPHER and is never inferred from a generic observer event.
+    let fampayRiskChecks = null;
+    if (isFamPayRiskAlert && session?.id) {
+      const candidateRows = this.db.query(`
+        SELECT id, status FROM payment_sessions
+        WHERE receiving_account_id = ? AND status IN ('ACTIVE', 'PROCESSING')
+          AND amount_paise = ?
+        ORDER BY created_at DESC
+      `, [session.receivingAccountId, Number(parsedData.amountPaise)]);
+      const uniquePendingOrder = candidateRows.length === 1 && candidateRows[0].id === session.id;
+      const confirmationAt = session.processingStartedAt || null;
+      const withinTwoMinutes = session.status === PaymentStatus.PROCESSING
+        && isWithinFamPayConfirmationWindow(receivedAt, confirmationAt, FAMPAY_RISK_POLICY.maxConfirmationDifferenceMs);
+      fampayRiskChecks = {
+        policy: FAMPAY_RISK_POLICY.id,
+        notificationPackage: FAMPAY_RISK_POLICY.notificationPackage,
+        exactAmountMatch: BigInt(session.amountPaise) === BigInt(parsedData.amountPaise),
+        withinTwoMinutes,
+        uniquePendingOrder,
+        duplicate: false,
+        receivingAccountVerified: input.receivingAccountVerified === true,
+        senderNameMatching: false,
+        utrPresent: Boolean(bankRef),
+        notificationId: input.notificationId || null,
+        observedAt: receivedAt.toISOString(),
+        paymentConfirmedAt: confirmationAt ? confirmationAt.toISOString() : null
+      };
+      const metadata = { ...(session.metadata || {}), fampayRiskMatch: fampayRiskChecks };
+      this.db.execute(
+        'UPDATE payment_sessions SET metadata = ?, updated_at = ? WHERE id = ?',
+        [JSON.stringify(metadata), new Date().toISOString(), session.id]
+      );
+      session.metadata = metadata;
+    }
+
     // Execute standard attribution engine process
     const normalized = ObservationNormalizer.normalize({
       source: observerSourceEnum,
@@ -1147,13 +1209,18 @@ export class PaymentVerificationPipeline {
         ...observation,
         raw: rawText,
         is_test: isTest,
+        notificationId: input.notificationId || null,
+        notificationPackage: input.notificationPackage || null,
+        fampayRiskMatch: isFamPayRiskAlert,
+        fampayRiskChecks,
         targetSessionId: hasMultipleLiveAmountMatches ? undefined : (hasExplicitSessionId ? session?.id : session?.id)
       },
       amountPaise: parsedData.amountPaise,
       amount: parsedData.amount,
       observedAt: receivedAt,
       senderVpa: parsedData.senderVpa,
-      bankReferenceNumber: parsedData.bankReferenceNumber
+      bankReferenceNumber: parsedData.bankReferenceNumber,
+      notificationId: input.notificationId || null
     });
 
     const attributionResult = this.attributionEngine
