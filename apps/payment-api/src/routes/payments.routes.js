@@ -299,7 +299,57 @@ export function registerPaymentRoutes(server, ctx) {
       HttpServer.json(res, 400, { error: 'The small adjustment fee can only be applied to UPI payments.', code: 'ADJUSTMENT_FEE_UPI_ONLY' });
       return;
     }
-    const adjustmentFeePaise = applySmallAdjustmentFee ? BigInt(randomInt(10, 100)) : 0n;
+    let adjustmentFeePaise = 0n;
+    if (applySmallAdjustmentFee) {
+      // Reserve a final amount that is not already assigned to another pending
+      // session or to a recently matched/expired session for this merchant.
+      const blockedAmounts = new Set();
+      const recentSessions = ctx.sessionRepo.findByMerchantId
+        ? ctx.sessionRepo.findByMerchantId(merchant.id, 500)
+        : [];
+      const pendingStatuses = [
+        PaymentStatus.INITIATED,
+        PaymentStatus.QUEUED,
+        PaymentStatus.ACTIVE,
+        PaymentStatus.PROCESSING
+      ];
+      const recentOutcomeStatuses = [
+        PaymentStatus.OBSERVED_SUCCESS,
+        PaymentStatus.RECONCILED,
+        PaymentStatus.MANUAL_REVIEW,
+        PaymentStatus.FAILED,
+        PaymentStatus.EXPIRED,
+        PaymentStatus.CANCELLED
+      ];
+      const now = Date.now();
+      for (const candidate of recentSessions) {
+        const isPending = pendingStatuses.includes(candidate.status);
+        const updatedAtMs = candidate.updatedAt ? new Date(candidate.updatedAt).getTime() : NaN;
+        const isRecentOutcome = recentOutcomeStatuses.includes(candidate.status)
+          && Number.isFinite(updatedAtMs)
+          && now - updatedAtMs >= 0
+          && now - updatedAtMs < 15 * 60 * 1000;
+        if (isPending || isRecentOutcome) {
+          blockedAmounts.add(String(candidate.amountPaise));
+        }
+      }
+
+      // Shuffle all 90 allowed paise values so selection is random without repeats.
+      const feeCandidates = Array.from({ length: 90 }, (_, index) => index + 10);
+      for (let index = feeCandidates.length - 1; index > 0; index--) {
+        const swapIndex = randomInt(index + 1);
+        [feeCandidates[index], feeCandidates[swapIndex]] = [feeCandidates[swapIndex], feeCandidates[index]];
+      }
+      const availableFee = feeCandidates.find(fee => !blockedAmounts.has((amountPaise + BigInt(fee)).toString()));
+      if (availableFee === undefined) {
+        HttpServer.json(res, 409, {
+          error: 'No unique adjustment amount is available right now. Please retry shortly.',
+          code: 'ADJUSTMENT_AMOUNT_SPACE_EXHAUSTED'
+        });
+        return;
+      }
+      adjustmentFeePaise = BigInt(availableFee);
+    }
     const totalAmountPaise = amountPaise + adjustmentFeePaise;
     if (totalAmountPaise > BigInt(Number.MAX_SAFE_INTEGER)) {
       HttpServer.json(res, 400, { error: 'Payment amount exceeds the supported range.' });
