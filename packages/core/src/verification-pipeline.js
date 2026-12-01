@@ -507,8 +507,7 @@ export class PaymentVerificationPipeline {
 
     // Invariant 2: Check Indian currency indicator (Rs, Rs., ₹, or INR)
     const currencyKeywords = /(?:\b(?:rs\.?|inr)\b|₹|(?:rs\.?|inr|₹)\s*\d|\d\s*(?:rs\.?|inr|₹))/i;
-    const hasTrustedFamPayAmount = isFamPayRiskAlert && input.amountPaise !== undefined && input.amountPaise !== null;
-    if (!currencyKeywords.test(rawText) && !hasTrustedFamPayAmount) {
+    if (!currencyKeywords.test(rawText)) {
       stage3 = {
         stage: 3,
         name: 'PARSER',
@@ -571,18 +570,35 @@ export class PaymentVerificationPipeline {
       });
     }
 
-    // Invariant 4: Extract exact monetary amount. FamApp's signed listener supplies
-    // amountPaise from the currency pattern because its push notification has no UTR.
-    let parsedAmount;
-    if (isFamPayRiskAlert && input.amountPaise !== undefined && input.amountPaise !== null) {
+    // Invariant 4: Always parse the amount from the raw notification on the server.
+    // FamApp's Android client sends its own parsed paise value as a cross-check only;
+    // the device-supplied amount is never the amount of record.
+    const parsedAmount = extractIntelligentAmount(rawText);
+    if (isFamPayRiskAlert) {
+      let deviceAmountPaise = null;
       try {
-        const amountPaise = BigInt(input.amountPaise);
-        parsedAmount = amountPaise > 0n
-          ? { amountPaise, amountStr: (Number(amountPaise) / 100).toFixed(2) }
-          : null;
-      } catch { parsedAmount = null; }
-    } else {
-      parsedAmount = extractIntelligentAmount(rawText);
+        if (input.amountPaise !== undefined && input.amountPaise !== null) {
+          deviceAmountPaise = BigInt(input.amountPaise);
+        }
+      } catch { deviceAmountPaise = null; }
+      if (!parsedAmount || !deviceAmountPaise || deviceAmountPaise !== parsedAmount.amountPaise) {
+        stage3 = {
+          stage: 3,
+          name: 'PARSER',
+          status: 'FAILED',
+          reason: 'FAMPAY_AMOUNT_FIELD_MISMATCH',
+          details: 'Server-parsed FamApp notification amount does not match the paired-device amount field.'
+        };
+        return buildResult({
+          finalStatus: 'REJECTED',
+          failingStage: 3,
+          failingCondition: 'FAMPAY_AMOUNT_FIELD_MISMATCH',
+          failingReason: stage3.details,
+          stage2,
+          stage3,
+          session
+        });
+      }
     }
     if (!parsedAmount || !parsedAmount.amountPaise || parsedAmount.amountPaise <= 0n) {
       stage3 = {
