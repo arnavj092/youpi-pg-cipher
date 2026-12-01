@@ -323,6 +323,7 @@ export function registerPaymentRoutes(server, ctx) {
       ];
       const now = Date.now();
       for (const candidate of recentSessions) {
+        if (![PaymentMethod.UPI, PaymentMethod.MANUAL_UPI].includes(candidate.method)) continue;
         const isPending = pendingStatuses.includes(candidate.status);
         const updatedAtMs = candidate.updatedAt ? new Date(candidate.updatedAt).getTime() : NaN;
         const isRecentOutcome = recentOutcomeStatuses.includes(candidate.status)
