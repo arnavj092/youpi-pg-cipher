@@ -26,7 +26,7 @@ export function isWithinFamPayConfirmationWindow(notificationAt, confirmationAt,
   const notificationTime = notificationAt instanceof Date ? notificationAt.getTime() : new Date(notificationAt).getTime();
   const confirmationTime = confirmationAt instanceof Date ? confirmationAt.getTime() : new Date(confirmationAt).getTime();
   if (!Number.isFinite(notificationTime) || !Number.isFinite(confirmationTime)) return false;
-  // The notification must arrive after the customer confirms payment, not before it.
-  const elapsedMs = notificationTime - confirmationTime;
-  return elapsedMs >= 0 && elapsedMs <= windowMs;
+  // The FamApp push can arrive just before the customer taps the checkout
+  // confirmation control, so allow either side of that timestamp.
+  return Math.abs(notificationTime - confirmationTime) <= windowMs;
 }
