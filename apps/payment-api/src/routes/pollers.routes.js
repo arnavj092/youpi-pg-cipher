@@ -462,13 +462,19 @@ export function registerPollerRoutes(server, ctx) {
       }
     }
 
-    // Resolve Receiving Account for this merchant
-    let receivingAccountId = body.receivingAccountId;
-    if (!receivingAccountId) {
-      const activeAccount = ctx.accountRepo
-        ? ctx.accountRepo.findActiveForMerchant(device.merchant_id)
-        : ctx.db.queryOne('SELECT id FROM payment_receiving_accounts WHERE merchant_id = ? AND is_active = 1 LIMIT 1', [device.merchant_id]);
-      receivingAccountId = activeAccount?.id || '00000000-0000-0000-0000-000000000002';
+    // Resolve the receiving account from the authenticated paired device's merchant.
+    // Never trust a client-supplied receivingAccountId for payment attribution.
+    const activeAccount = ctx.accountRepo
+      ? ctx.accountRepo.findActiveForMerchant(device.merchant_id)
+      : ctx.db.queryOne('SELECT id FROM payment_receiving_accounts WHERE merchant_id = ? AND is_active = 1 LIMIT 1', [device.merchant_id]);
+    if (!activeAccount?.id) {
+      HttpServer.json(res, 409, { error: 'No active receiving UPI account is configured for this paired observer.' });
+      return;
+    }
+    const receivingAccountId = activeAccount.id;
+    if (body.receivingAccountId && String(body.receivingAccountId) !== String(receivingAccountId)) {
+      HttpServer.json(res, 403, { error: 'Receiving account does not belong to this paired observer merchant.' });
+      return;
     }
 
     // Extract amount and details: either pre-parsed or from raw bank SMS
@@ -511,7 +517,9 @@ export function registerPollerRoutes(server, ctx) {
     }
 
     // Check for raw SMS text inside body or rawNotification
-    const rawText = body.body || body.sms || body.rawSms || body.message || body.text || body.rawNotification?.text;
+    const notificationTitle = String(body.rawNotification?.title || '');
+    const notificationText = String(body.rawNotification?.text || body.body || body.sms || body.rawSms || body.message || body.text || '');
+    const rawText = [notificationTitle, notificationText].filter(Boolean).join(' ').trim();
     if (!rawText || (typeof rawText === 'string' && !rawText.trim())) {
       HttpServer.json(res, 400, {
         accepted: false,
@@ -552,16 +560,23 @@ export function registerPollerRoutes(server, ctx) {
       return;
     }
 
+    const notificationPackage = String(rawPkg || '').trim().toLowerCase();
+    const isFamPayPaidAlert = notificationPackage === 'com.fampay.in' && /#fampaid/i.test(rawText);
+    const famPayRiskEnabled = process.env.YOUPI_FAMPAY_AMOUNT_TIME_MATCH_ENABLED === 'true';
     const pipeResult = ctx.pipeline.process({
-      source: 'SMS',
+      source: isFamPayPaidAlert && famPayRiskEnabled ? 'ANDROID_OBSERVER' : 'SMS',
       rawText,
-      sender: body.sender || req.headers['x-sender'] || body.rawNotification?.package,
+      sender: body.sender || req.headers['x-sender'] || notificationPackage,
       receivingAccountId,
+      receivingAccountVerified: true,
       paymentSessionId: body.paymentSessionId,
+      amountPaise: isFamPayPaidAlert && famPayRiskEnabled ? amountPaise : undefined,
       bankReferenceNumber: bankRef,
+      notificationPackage,
+      notificationId: body.rawNotification?.notificationId || body.notificationId || null,
       receivedAt: observedAt,
       isTest: false, // device-supplied flags must never relax verification
-      deviceInfo: device ? `${device.device_name} (${device.device_model})` : 'Android SMS Gateway'
+      deviceInfo: device ? `${device.device_name} (${device.device_model})` : 'Android Observer'
     });
 
     if (pipeResult.status === 'REJECTED' && pipeResult.failingCondition === 'FRAUDULENT_PAYMENT_INJECTION') {
