@@ -208,6 +208,73 @@ describe('Android Payment Observer Integration Tests', () => {
     assert.equal(rejectedRes.body.clientMessageId, rejectedMsgId);
   });
 
+  test('FamApp #fampaid exact-amount notification can match only the confirmed unique session', async () => {
+    await ensurePaired();
+    resetReceivingSlot();
+    const previousFlag = process.env.YOUPI_FAMPAY_AMOUNT_TIME_MATCH_ENABLED;
+    process.env.YOUPI_FAMPAY_AMOUNT_TIME_MATCH_ENABLED = 'true';
+    try {
+      const session = apiInstance.app.context.sessionRepo.create({
+        merchantId: '00000000-0000-0000-0000-000000000001',
+        receivingAccountId: '00000000-0000-0000-0000-000000000002',
+        orderId: 'FAMPAY-RISK-4937',
+        amountPaise: 4937n
+      });
+      apiInstance.app.context.queueEngine.enqueueOrActivate(session.id, '00000000-0000-0000-0000-000000000002');
+      apiInstance.app.context.timingEngine.handlePaymentDone(session.id);
+
+      const observedAt = new Date();
+      const rawNotification = {
+        title: 'Payment received',
+        text: '₹49.37 #fampaid',
+        package: 'com.fampay.in',
+        notificationId: 'com.fampay.in:test-key:4937'
+      };
+      const res = await driver.submitObservation({
+        amount: '49.37',
+        amountPaise: 4937n,
+        paymentSessionId: session.id,
+        receivingAccountId: '00000000-0000-0000-0000-000000000002',
+        observedAt,
+        rawNotification
+      });
+
+      assert.equal(res.status, 200);
+      assert.equal(res.body.accepted, true);
+      const updated = apiInstance.app.context.sessionRepo.findById(session.id);
+      assert.equal(updated.status, PaymentStatus.OBSERVED_SUCCESS);
+
+      const duplicate = await driver.submitObservation({
+        amount: '49.37',
+        amountPaise: 4937n,
+        paymentSessionId: session.id,
+        receivingAccountId: '00000000-0000-0000-0000-000000000002',
+        observedAt,
+        rawNotification
+      });
+      assert.equal(duplicate.status, 400);
+      assert.equal(apiInstance.app.context.sessionRepo.findById(session.id).status, PaymentStatus.OBSERVED_SUCCESS);
+    } finally {
+      if (previousFlag === undefined) delete process.env.YOUPI_FAMPAY_AMOUNT_TIME_MATCH_ENABLED;
+      else process.env.YOUPI_FAMPAY_AMOUNT_TIME_MATCH_ENABLED = previousFlag;
+    }
+  });
+
+  test('Android observer cannot submit a payment session from another receiving account', async () => {
+    await ensurePaired();
+    resetReceivingSlot();
+    const res = await driver.submitObservation({
+      amount: '49.37',
+      amountPaise: 4937n,
+      paymentSessionId: 'foreign-merchant-session-id',
+      receivingAccountId: '00000000-0000-0000-0000-000000000002',
+      notificationText: '₹49.37 #fampaid',
+      package: 'com.fampay.in'
+    });
+    assert.equal(res.status, 403);
+    assert.match(res.body.error, /does not belong to this paired observer receiving account/);
+  });
+
   test('on-device bank SMS filter logic validates institutional senders and rejects personal numbers', () => {
     const INSTITUTIONAL_SENDER_PATTERN = /^(?:[A-Za-z]{2}-)?([A-Za-z0-9]{3,9})$/;
     const NUMERIC_PHONE_PATTERN = /^\+?[0-9]{7,15}$/;
