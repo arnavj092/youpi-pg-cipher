@@ -1,4 +1,5 @@
 import { PaymentStatus, ObservationAttributionStatus, TicketStatus, SenderType, isTerminalStatus, calculateObservationFingerprint } from '@youpi/common';
+import { FAMPAY_RISK_POLICY, isWithinFamPayConfirmationWindow } from './fampay-risk-policy.js';
 
 export function getChannelFamily(source) {
   const normalized = String(source || '').trim().toUpperCase();
@@ -142,6 +143,7 @@ export class AttributionEngine {
           amountPaise: normalizedObs.amountPaise,
           source: normalizedObs.source,
           bankReferenceNumber: normalizedObs.bankReferenceNumber,
+          notificationId: normalizedObs.rawPayload?.notificationId,
           observedAt: normalizedObs.observedAt
         })
       };
@@ -426,6 +428,58 @@ export class AttributionEngine {
           'MULTIPLE_LIVE_AMOUNT_MATCHES'
         );
       }
+    }
+
+    if (normalizedObs.rawPayload?.fampayRiskMatch === true) {
+      const candidateRows = this.sessionRepo.db.query(`
+        SELECT * FROM payment_sessions
+        WHERE receiving_account_id = ?
+          AND status IN ('ACTIVE', 'PROCESSING')
+          AND amount_paise = ?
+        ORDER BY created_at DESC
+      `, [normalizedObs.receivingAccountId, Number(normalizedObs.amountPaise)]);
+      const candidates = candidateRows.map(row => this.sessionRepo.mapRow(row));
+      const uniquePendingOrder = candidates.length === 1
+        && currentSession?.id === candidates[0].id;
+      const confirmationAt = currentSession?.processingStartedAt || null;
+      const withinTwoMinutes = currentSession?.status === PaymentStatus.PROCESSING
+        && isWithinFamPayConfirmationWindow(
+          normalizedObs.observedAt,
+          confirmationAt,
+          FAMPAY_RISK_POLICY.maxConfirmationDifferenceMs
+        );
+      const checks = {
+        policy: FAMPAY_RISK_POLICY.id,
+        notificationPackage: normalizedObs.rawPayload?.notificationPackage || normalizedObs.rawPayload?.notification_package,
+        exactAmountMatch: Boolean(currentSession && currentSession.amountPaise === normalizedObs.amountPaise),
+        withinTwoMinutes,
+        uniquePendingOrder,
+        duplicate: false,
+        receivingAccountVerified: normalizedObs.rawPayload?.receivingAccountVerified === true,
+        senderNameMatching: false,
+        utrPresent: Boolean(normalizedObs.bankReferenceNumber),
+        notificationId: normalizedObs.rawPayload?.notificationId || null,
+        observedAt: normalizedObs.observedAt.toISOString(),
+        paymentConfirmedAt: confirmationAt ? confirmationAt.toISOString() : null
+      };
+
+      if (!currentSession || currentSession.amountPaise !== normalizedObs.amountPaise
+          || currentSession.status !== PaymentStatus.PROCESSING
+          || !withinTwoMinutes || !uniquePendingOrder
+          || checks.receivingAccountVerified !== true
+          || checks.notificationPackage !== FAMPAY_RISK_POLICY.notificationPackage) {
+        const held = candidates.length ? candidates : (currentSession ? [currentSession] : []);
+        return this.holdAmbiguous(savedObs, held, !uniquePendingOrder
+          ? 'FAMPAY_NOT_UNIQUE_PENDING_ORDER'
+          : (!withinTwoMinutes ? 'FAMPAY_OUTSIDE_TWO_MINUTE_WINDOW' : 'FAMPAY_RISK_CHECK_FAILED'));
+      }
+
+      const metadata = { ...(currentSession.metadata || {}), fampayRiskMatch: checks };
+      this.sessionRepo.db.execute(
+        'UPDATE payment_sessions SET metadata = ?, updated_at = ? WHERE id = ?',
+        [JSON.stringify(metadata), new Date().toISOString(), currentSession.id]
+      );
+      currentSession.metadata = metadata;
     }
 
     if (currentSession) {
