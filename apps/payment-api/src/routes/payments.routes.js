@@ -224,6 +224,7 @@ export function registerPaymentRoutes(server, ctx) {
           orderId: existing.orderId,
           amount: toRupeesString(existing.amountPaise),
           amountPaise: existing.amountPaise.toString(),
+          ...pricingFieldsForSession(existing),
           currency: existing.currency,
           status: existing.status,
           checkoutUrl: `${resolveCheckoutBaseUrl(merchant)}/checkout/${existing.id}`
@@ -277,6 +278,7 @@ export function registerPaymentRoutes(server, ctx) {
           orderId: existing.orderId,
           amount: toRupeesString(existing.amountPaise),
           amountPaise: existing.amountPaise.toString(),
+          ...pricingFieldsForSession(existing),
           currency: existing.currency,
           status: existing.status,
           activeSessionDetected: true,
