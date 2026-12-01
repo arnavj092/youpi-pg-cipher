@@ -479,6 +479,72 @@ export class PaymentVerificationPipeline {
       };
     }
 
+    const holdFamPayForReview = ({ reason, details, failingStage, stage3: reviewStage3, stage4: reviewStage4, parsed }) => {
+      let held = false;
+      if (isFamPayRiskAlert && session?.id && [
+        PaymentStatus.ACTIVE,
+        PaymentStatus.PROCESSING,
+        PaymentStatus.OBSERVED_SUCCESS
+      ].includes(session.status)) {
+        try {
+          session = this.sessionRepo.transitionToTerminal(
+            session.id,
+            PaymentStatus.MANUAL_REVIEW,
+            { reason }
+          );
+          held = true;
+          if (this.eventEmitter) {
+            this.eventEmitter.emit('PAYMENT.MANUAL_REVIEW', {
+              paymentId: session.id,
+              orderId: session.orderId,
+              merchantId: session.merchantId,
+              reason
+            });
+          }
+          if (this.auditRepo) {
+            this.auditRepo.log({
+              merchantId: session.merchantId,
+              entityType: 'PAYMENT_SESSION',
+              entityId: session.id,
+              action: 'FAMPAY_MATCH_HELD_FOR_MANUAL_REVIEW',
+              actorType: 'SYSTEM',
+              details: {
+                reason,
+                details,
+                observationId: messageId,
+                notificationId: input.notificationId || null,
+                observedAt: receivedAt.toISOString()
+              }
+            });
+          }
+        } catch (err) {
+          if (this.auditRepo) {
+            try {
+              this.auditRepo.log({
+                merchantId: session.merchantId,
+                entityType: 'PAYMENT_SESSION',
+                entityId: session.id,
+                action: 'FAMPAY_MANUAL_REVIEW_TRANSITION_FAILED',
+                actorType: 'SYSTEM',
+                details: { reason, error: err.message }
+              });
+            } catch {}
+          }
+        }
+      }
+      return buildResult({
+        finalStatus: held ? PaymentStatus.MANUAL_REVIEW : 'REJECTED',
+        failingStage,
+        failingCondition: reason,
+        failingReason: details,
+        stage2,
+        stage3: reviewStage3,
+        stage4: reviewStage4,
+        parsed,
+        session
+      });
+    };
+
     // =========================================================================
     // [ STAGE 3 ]: Payment Parser
     // =========================================================================
@@ -585,18 +651,15 @@ export class PaymentVerificationPipeline {
         stage3 = {
           stage: 3,
           name: 'PARSER',
-          status: 'FAILED',
+          status: 'MANUAL_REVIEW',
           reason: 'FAMPAY_AMOUNT_FIELD_MISMATCH',
           details: 'Server-parsed FamApp notification amount does not match the paired-device amount field.'
         };
-        return buildResult({
-          finalStatus: 'REJECTED',
+        return holdFamPayForReview({
+          reason: 'FAMPAY_AMOUNT_FIELD_MISMATCH',
+          details: stage3.details,
           failingStage: 3,
-          failingCondition: 'FAMPAY_AMOUNT_FIELD_MISMATCH',
-          failingReason: stage3.details,
-          stage2,
-          stage3,
-          session
+          stage3
         });
       }
     }
@@ -792,6 +855,17 @@ export class PaymentVerificationPipeline {
         reason: 'AMOUNT_MISMATCH',
         details: `Payment amount mismatch: session requires ₹${expectedAmount}, but observation contains ₹${gotAmount}.`
       };
+      if (isFamPayRiskAlert) {
+        stage4.status = 'MANUAL_REVIEW';
+        return holdFamPayForReview({
+          reason: 'FAMPAY_AMOUNT_MISMATCH',
+          details: stage4.details,
+          failingStage: 4,
+          stage3,
+          stage4,
+          parsed: parsedData
+        });
+      }
       return buildResult({
         finalStatus: 'REJECTED',
         failingStage: 4,
